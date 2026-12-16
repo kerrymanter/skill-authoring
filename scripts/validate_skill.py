@@ -13,8 +13,8 @@ MAX_BODY_APPROX_TOKENS = 5000
 CHARS_PER_APPROX_TOKEN = 4
 REFERENCE_TOC_LINE_THRESHOLD = 100
 TOC_SCAN_LINE_LIMIT = 40
-MIN_DESCRIPTION_LENGTH_HINT = 40
 MIN_TOC_BULLET_COUNT = 3
+LATIN_TO_CJK_HEURISTIC_RATIO = 5
 
 VAGUE_SKILL_NAMES = frozenset({
     "helper",
@@ -25,6 +25,15 @@ VAGUE_SKILL_NAMES = frozenset({
     "documents",
     "misc",
     "general",
+})
+
+STANDARD_ROOT_DOC_NAMES = frozenset({
+    "SKILL.md",
+    "README.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "LICENSE.md",
+    "CODE_OF_CONDUCT.md",
 })
 
 EXTERNAL_SCHEME_PREFIXES = (
@@ -38,16 +47,19 @@ EXTERNAL_SCHEME_PREFIXES = (
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 XML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_.:-]*(?:\s[^>]*)?/?>")
-WINDOWS_PATH_RE = re.compile(r"\b(?:scripts|references|assets|docs|examples)\\[A-Za-z0-9_.-]+")
+WINDOWS_PATH_RE = re.compile(r"\b(?:scripts|references|reference|assets|docs|examples)\\[A-Za-z0-9_.-]+")
 PRONOUN_RE = re.compile(r"\b(?:i|i'm|i've|my|we|our|you|your|you're)\b", re.IGNORECASE)
-TRIGGER_HINT_RE = re.compile(r"\b(?:when|use\s+when|use\s+for|use\s+this|if|trigger|triggered|triggers|whenever|during)\b", re.IGNORECASE)
 DATE_GATED_RE = re.compile(
     r"\b(?:before|after)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+20\d{2}\b",
     re.IGNORECASE,
 )
 MARKDOWN_LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(([^)\n]+)\)")
+BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
-TOC_HEADING_RE = re.compile(r"^#{1,6}\s*(?:table\s+of\s+contents|contents|toc)\b", re.IGNORECASE)
+TOC_HEADING_RE = re.compile(
+    r"^#{1,6}\s*(?:(?:table\s+of\s+contents|contents|toc)\b|目錄|目录|目次)",
+    re.IGNORECASE,
+)
 TOC_ANCHOR_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+\[[^\]]+\]\(#[^)]+\)")
 LEGACY_HEADING_RE = re.compile(r"\b(?:legacy|old\s+patterns|deprecated|historical)\b", re.IGNORECASE)
 TOP_LEVEL_YAML_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:(.*)$")
@@ -55,6 +67,42 @@ NESTED_YAML_RE = re.compile(r"^\s+([A-Za-z0-9_.-]+)\s*:(.*)$")
 LIST_ITEM_YAML_RE = re.compile(r"^\s+-\s+(.*)$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def is_cjk_char(ch):
+    code = ord(ch)
+    return (
+        (0x3040 <= code <= 0x30FF)
+        or (0x3400 <= code <= 0x4DBF)
+        or (0x4E00 <= code <= 0x9FFF)
+        or (0xF900 <= code <= 0xFAFF)
+        or (0xAC00 <= code <= 0xD7AF)
+        or (0xFF00 <= code <= 0xFFEF)
+    )
+
+
+def count_script_chars(text):
+    cjk_count = 0
+    latin_count = 0
+    other_count = 0
+    for ch in text:
+        if is_cjk_char(ch):
+            cjk_count += 1
+        elif ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+            latin_count += 1
+        elif not ch.isspace():
+            other_count += 1
+    return cjk_count, latin_count, other_count
+
+
+def estimate_approx_tokens(text):
+    cjk_count, latin_count, other_count = count_script_chars(text)
+    return cjk_count + ((latin_count + other_count) // CHARS_PER_APPROX_TOKEN)
+
+
+def is_primarily_latin(text):
+    cjk_count, latin_count, _ = count_script_chars(text)
+    return latin_count > 0 and (cjk_count == 0 or latin_count >= cjk_count * LATIN_TO_CJK_HEURISTIC_RATIO)
 
 
 def strip_inline_code_spans(text):
@@ -97,10 +145,7 @@ def strip_fenced_code_blocks(text):
     for line in text.splitlines():
         if active_fence_char:
             stripped = line.strip()
-            if (
-                len(stripped) >= active_fence_len
-                and set(stripped) == {active_fence_char}
-            ):
+            if len(stripped) >= active_fence_len and set(stripped) == {active_fence_char}:
                 active_fence_char = ""
                 active_fence_len = 0
             output_lines.append("")
@@ -320,6 +365,28 @@ def extract_markdown_links(text):
     return links
 
 
+def collect_backtick_references(text, resolved_root, skill_md_path, direct_ref_paths):
+    no_fences = strip_fenced_code_blocks(text)
+    for line in no_fences.splitlines():
+        for match in BACKTICK_SPAN_RE.finditer(line):
+            span = match.group(1).strip()
+            if not span or any(ch.isspace() for ch in span):
+                continue
+            target = span.split("#", 1)[0].strip()
+            if (
+                not target
+                or not target.lower().endswith(".md")
+                or target.startswith(EXTERNAL_SCHEME_PREFIXES)
+                or "\\" in target
+                or target.startswith("/")
+                or WINDOWS_DRIVE_RE.match(target)
+            ):
+                continue
+            candidate_path = (resolved_root / target).resolve()
+            if candidate_path.is_relative_to(resolved_root) and candidate_path.is_file() and candidate_path != skill_md_path:
+                direct_ref_paths.add(candidate_path)
+
+
 def has_toc_near_top(text):
     no_fences = strip_fenced_code_blocks(text)
     head_lines = no_fences.splitlines()[:TOC_SCAN_LINE_LIMIT]
@@ -334,14 +401,18 @@ def has_toc_near_top(text):
 
 def check_windows_paths_and_dates(text, rel_path, errors, warnings):
     no_fences = strip_fenced_code_blocks(text)
+    prose_without_code = strip_inline_code_spans(no_fences)
+    check_dates = is_primarily_latin(prose_without_code)
     in_legacy_level = None
     details_depth = 0
     for line_num, raw_line in enumerate(no_fences.splitlines(), start=1):
-        win_match = WINDOWS_PATH_RE.search(raw_line)
-        if win_match:
+        for win_match in WINDOWS_PATH_RE.finditer(raw_line):
             errors.append(
                 f"Windows-style backslash path '{win_match.group(0)}' in {rel_path}:{line_num}. Use forward slashes."
             )
+
+        if not check_dates:
+            continue
 
         prose_line = strip_inline_code_spans(raw_line)
 
@@ -364,6 +435,81 @@ def check_windows_paths_and_dates(text, rel_path, errors, warnings):
                 warnings.append(
                     f"Time-sensitive date-gated prose '{date_match.group(0)}' in {rel_path}:{line_num}. Move legacy notes into a Legacy patterns section."
                 )
+
+
+def validate_markdown_links(
+    text,
+    source_path,
+    resolved_root,
+    skill_md_path,
+    is_root_skill_md,
+    direct_ref_paths,
+    errors,
+):
+    rel_source = "SKILL.md" if is_root_skill_md else source_path.relative_to(resolved_root).as_posix()
+    base_dir = resolved_root if is_root_skill_md else source_path.parent
+    for line_num, is_image, _label, raw_target in extract_markdown_links(text):
+        target = normalize_link_target(raw_target)
+        if not target or target.startswith(EXTERNAL_SCHEME_PREFIXES):
+            continue
+        if "\\" in target:
+            errors.append(
+                f"Link target '{raw_target}' in {rel_source}:{line_num} uses Windows-style backslashes."
+            )
+            continue
+        if target.startswith("/") or WINDOWS_DRIVE_RE.match(target):
+            errors.append(
+                f"Link target '{raw_target}' in {rel_source}:{line_num} must be relative to the skill directory."
+            )
+            continue
+        target_path = (base_dir / target).resolve()
+        if not target_path.is_relative_to(resolved_root):
+            errors.append(
+                f"Link target '{raw_target}' in {rel_source}:{line_num} escapes the skill directory."
+            )
+            continue
+        if not is_root_skill_md and not is_image and target.lower().endswith(".md") and target_path != skill_md_path:
+            errors.append(
+                f"Nested reference depth > 1 in {rel_source}:{line_num}: links to '{raw_target}'. Link all references directly from SKILL.md."
+            )
+            continue
+        if not target_path.exists():
+            errors.append(
+                f"Broken link in {rel_source}:{line_num}: '{raw_target}' does not exist."
+            )
+            continue
+        if is_root_skill_md and not is_image and target_path.is_file() and target_path.suffix.lower() == ".md":
+            if target_path != skill_md_path:
+                direct_ref_paths.add(target_path)
+
+
+def collect_orphan_references(resolved_root, direct_ref_paths, warnings):
+    seen_orphans = set()
+    for folder_name in ("references", "reference"):
+        ref_dir = resolved_root / folder_name
+        if not ref_dir.is_dir():
+            continue
+        for candidate in sorted(ref_dir.rglob("*.md")):
+            if any(part.startswith(".") for part in candidate.relative_to(resolved_root).parts):
+                continue
+            resolved_candidate = candidate.resolve()
+            if resolved_candidate not in direct_ref_paths and resolved_candidate not in seen_orphans:
+                seen_orphans.add(resolved_candidate)
+                rel_orphan = candidate.relative_to(resolved_root).as_posix()
+                warnings.append(
+                    f"Orphan reference file '{rel_orphan}' is not directly referenced from SKILL.md."
+                )
+
+    for candidate in sorted(resolved_root.glob("*.md")):
+        if candidate.name.startswith(".") or candidate.name in STANDARD_ROOT_DOC_NAMES:
+            continue
+        resolved_candidate = candidate.resolve()
+        if resolved_candidate not in direct_ref_paths and resolved_candidate not in seen_orphans:
+            seen_orphans.add(resolved_candidate)
+            rel_orphan = candidate.relative_to(resolved_root).as_posix()
+            warnings.append(
+                f"Orphan reference file '{rel_orphan}' is not directly referenced from SKILL.md."
+            )
 
 
 def read_text_safely(file_path):
@@ -410,7 +556,7 @@ def validate_skill(skill_dir, allow_name_mismatch=False, strict=False):
             errors.extend(fm_errors)
             body_stripped = body_text.strip("\n")
             body_lines = len(body_stripped.splitlines()) if body_stripped else 0
-            body_approx_tokens = len(body_text.strip()) // CHARS_PER_APPROX_TOKEN
+            body_approx_tokens = estimate_approx_tokens(body_text.strip())
 
             if body_lines > MAX_BODY_LINES:
                 warnings.append(
@@ -458,19 +604,12 @@ def validate_skill(skill_dir, allow_name_mismatch=False, strict=False):
                     if XML_TAG_RE.search(desc):
                         errors.append("Frontmatter 'description' must not contain XML tags.")
                     desc_prose = strip_inline_code_spans(desc)
-                    pronoun_match = PRONOUN_RE.search(desc_prose)
-                    if pronoun_match:
-                        warnings.append(
-                            f"Frontmatter 'description' uses first/second person ('{pronoun_match.group(0)}'). Write in third person."
-                        )
-                    if len(desc) < MIN_DESCRIPTION_LENGTH_HINT:
-                        warnings.append(
-                            f"Frontmatter 'description' is short ({len(desc)} chars). Describe both what the skill does and when to use it."
-                        )
-                    if not TRIGGER_HINT_RE.search(desc_prose):
-                        warnings.append(
-                            "Frontmatter 'description' should include explicit trigger conditions (such as 'Use when...')."
-                        )
+                    if is_primarily_latin(desc_prose):
+                        pronoun_match = PRONOUN_RE.search(desc_prose)
+                        if pronoun_match:
+                            warnings.append(
+                                f"Frontmatter 'description' uses first/second person ('{pronoun_match.group(0)}'). Write in third person."
+                            )
 
                 if "compatibility" in frontmatter:
                     compat = frontmatter["compatibility"]
@@ -482,35 +621,16 @@ def validate_skill(skill_dir, allow_name_mismatch=False, strict=False):
                         )
 
             check_windows_paths_and_dates(body_text, "SKILL.md", errors, warnings)
-
-            for line_num, is_image, _label, raw_target in extract_markdown_links(body_text):
-                target = normalize_link_target(raw_target)
-                if not target or target.startswith(EXTERNAL_SCHEME_PREFIXES):
-                    continue
-                if "\\" in target:
-                    errors.append(
-                        f"Link target '{raw_target}' in SKILL.md:{line_num} uses Windows-style backslashes."
-                    )
-                    continue
-                if target.startswith("/") or WINDOWS_DRIVE_RE.match(target):
-                    errors.append(
-                        f"Link target '{raw_target}' in SKILL.md:{line_num} must be relative to the skill directory."
-                    )
-                    continue
-                candidate_path = (resolved_root / target).resolve()
-                if not candidate_path.is_relative_to(resolved_root):
-                    errors.append(
-                        f"Link target '{raw_target}' in SKILL.md:{line_num} escapes the skill directory."
-                    )
-                    continue
-                if not candidate_path.exists():
-                    errors.append(
-                        f"Broken link in SKILL.md:{line_num}: '{raw_target}' does not exist."
-                    )
-                    continue
-                if not is_image and candidate_path.is_file() and candidate_path.suffix.lower() == ".md":
-                    if candidate_path != skill_md_path:
-                        direct_ref_paths.add(candidate_path)
+            validate_markdown_links(
+                body_text,
+                skill_md_path,
+                resolved_root,
+                skill_md_path,
+                True,
+                direct_ref_paths,
+                errors,
+            )
+            collect_backtick_references(body_text, resolved_root, skill_md_path, direct_ref_paths)
 
     for ref_path in sorted(direct_ref_paths):
         rel_ref = ref_path.relative_to(resolved_root).as_posix()
@@ -526,47 +646,17 @@ def validate_skill(skill_dir, allow_name_mismatch=False, strict=False):
             )
 
         check_windows_paths_and_dates(ref_text, rel_ref, errors, warnings)
+        validate_markdown_links(
+            ref_text,
+            ref_path,
+            resolved_root,
+            skill_md_path,
+            False,
+            direct_ref_paths,
+            errors,
+        )
 
-        for line_num, is_image, _label, raw_target in extract_markdown_links(ref_text):
-            target = normalize_link_target(raw_target)
-            if not target or target.startswith(EXTERNAL_SCHEME_PREFIXES):
-                continue
-            if "\\" in target:
-                errors.append(
-                    f"Link target '{raw_target}' in {rel_ref}:{line_num} uses Windows-style backslashes."
-                )
-                continue
-            if target.startswith("/") or WINDOWS_DRIVE_RE.match(target):
-                errors.append(
-                    f"Link target '{raw_target}' in {rel_ref}:{line_num} must be relative to the skill directory."
-                )
-                continue
-            target_path = (ref_path.parent / target).resolve()
-            if not target_path.is_relative_to(resolved_root):
-                errors.append(
-                    f"Link target '{raw_target}' in {rel_ref}:{line_num} escapes the skill directory."
-                )
-                continue
-            if not is_image and target.lower().endswith(".md") and target_path != skill_md_path:
-                errors.append(
-                    f"Nested reference depth > 1 in {rel_ref}:{line_num}: links to '{raw_target}'. Link all references directly from SKILL.md."
-                )
-                continue
-            if not target_path.exists():
-                errors.append(
-                    f"Broken link in {rel_ref}:{line_num}: '{raw_target}' does not exist."
-                )
-
-    references_dir = resolved_root / "references"
-    if references_dir.is_dir():
-        for ref_candidate in sorted(references_dir.rglob("*.md")):
-            if any(part.startswith(".") for part in ref_candidate.relative_to(resolved_root).parts):
-                continue
-            if ref_candidate.resolve() not in direct_ref_paths:
-                rel_orphan = ref_candidate.relative_to(resolved_root).as_posix()
-                warnings.append(
-                    f"Orphan reference file '{rel_orphan}' in references/ is not directly linked from SKILL.md."
-                )
+    collect_orphan_references(resolved_root, direct_ref_paths, warnings)
 
     passed = len(errors) == 0 and (not strict or len(warnings) == 0)
     return {

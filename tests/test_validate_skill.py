@@ -105,11 +105,10 @@ class ValidateSkillTests(unittest.TestCase):
             passed = vs.validate_skill(skill_dir, allow_name_mismatch=True, strict=True)
             self.assertEqual(passed["status"], "pass")
 
-    def test_description_errors_and_warnings(self):
+    def test_description_errors_and_english_pronoun_warning(self):
         too_long = "Provides workflow rules. Use when testing long descriptions. " + ("x" * 1000)
         xml_desc = "Extracts <script>tags</script> from files. Use when cleaning HTML."
         first_person = "I can help you audit SQL schemas when queries slow down."
-        short_no_trigger = "Builds artifacts."
 
         cases = [
             ("---\nname: test-skill\n---\n\n# Body\n", "error", "required"),
@@ -117,7 +116,6 @@ class ValidateSkillTests(unittest.TestCase):
             (f"---\nname: test-skill\ndescription: {too_long}\n---\n\n# Body\n", "error", "exceeds"),
             (f"---\nname: test-skill\ndescription: {xml_desc}\n---\n\n# Body\n", "error", "XML tags"),
             (f"---\nname: test-skill\ndescription: {first_person}\n---\n\n# Body\n", "warning", "third person"),
-            (f"---\nname: test-skill\ndescription: {short_no_trigger}\n---\n\n# Body\n", "warning", "trigger"),
         ]
         for content, kind, expected_substr in cases:
             with tempfile.TemporaryDirectory() as tmp:
@@ -233,13 +231,14 @@ class ValidateSkillTests(unittest.TestCase):
             "---\nname: win-skill\n"
             "description: Checks path portability. Use when reviewing scripts.\n"
             "---\n\n"
-            "Run `scripts\\helper.py` to process inputs.\n"
+            "Run `scripts\\helper.py` and read `reference\\guide.md`.\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             skill_dir = self.create_skill_dir(tmp, "win-skill", content)
             result = vs.validate_skill(skill_dir)
             self.assertEqual(result["status"], "fail")
-            self.assertTrue(any("Windows-style backslash" in e for e in result["errors"]))
+            backslash_errors = [e for e in result["errors"] if "Windows-style backslash" in e]
+            self.assertEqual(len(backslash_errors), 2)
 
     def test_date_gated_prose_vs_legacy_section(self):
         warn_content = (
@@ -266,6 +265,119 @@ class ValidateSkillTests(unittest.TestCase):
             res_ok = vs.validate_skill(dir_ok, strict=True)
             self.assertEqual(res_ok["status"], "pass")
 
+    def test_chinese_skill_passes_strict_with_cjk_token_estimate(self):
+        body_prose = "依序查核專案配置與相依套件，先備份再執行遷移。"
+        long_zh_ref = "# 指南\n\n## 目錄\n- 流程\n\n" + ("\n".join(["條目說明。"] * 110))
+        content = (
+            "---\n"
+            "name: zh-skill\n"
+            "description: 檢查資料庫結構並產生遷移計畫，適用於修改資料表或驗證索引。\n"
+            "---\n\n"
+            f"# 資料庫遷移指南\n\n{body_prose}\n\n"
+            "請先參閱 [references/指南.md](references/指南.md)。\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(
+                tmp,
+                "zh-skill",
+                content,
+                extra_files={"references/指南.md": long_zh_ref},
+            )
+            result = vs.validate_skill(skill_dir, strict=True)
+            self.assertEqual(result["status"], "pass", f"Errors: {result['errors']} Warnings: {result['warnings']}")
+            self.assertGreaterEqual(result["metrics"]["body_approx_tokens"], len(body_prose))
+
+    def test_japanese_skill_with_singular_reference_dir_passes_strict(self):
+        long_ja_ref = "# 詳細ガイド\n\n## 目次\n- 手順\n\n" + ("\n".join(["確認項目。"] * 110))
+        content = (
+            "---\n"
+            "name: ja-skill\n"
+            "description: 設定ファイルの整合性を検証し、異常を報告する。\n"
+            "---\n\n"
+            "# 設定検証\n\n"
+            "詳細は [reference/詳細.md](reference/詳細.md) を参照する。\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(
+                tmp,
+                "ja-skill",
+                content,
+                extra_files={"reference/詳細.md": long_ja_ref},
+            )
+            result = vs.validate_skill(skill_dir, strict=True)
+            self.assertEqual(result["status"], "pass", f"Errors: {result['errors']} Warnings: {result['warnings']}")
+            self.assertEqual(result["metrics"]["direct_references"], 1)
+
+    def test_backtick_reference_discovery_and_nested_detection(self):
+        clean_skill = (
+            "---\nname: backtick-skill\n"
+            "description: Guides workflow steps using backticked references. Use when testing path discovery.\n"
+            "---\n\n"
+            "# Workflow\n\n"
+            "Read `references/guide.md` before starting.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(
+                tmp,
+                "backtick-skill",
+                clean_skill,
+                extra_files={"references/guide.md": "# Guide\n\nShort reference.\n"},
+            )
+            passed = vs.validate_skill(skill_dir, strict=True)
+            self.assertEqual(passed["status"], "pass")
+            self.assertEqual(passed["metrics"]["direct_references"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(
+                tmp,
+                "backtick-skill",
+                clean_skill,
+                extra_files={
+                    "references/guide.md": "# Guide\n\nSee [deep.md](deep.md).\n",
+                    "references/deep.md": "# Deep\n",
+                },
+            )
+            failed = vs.validate_skill(skill_dir)
+            self.assertEqual(failed["status"], "fail")
+            self.assertTrue(any("Nested reference depth > 1" in e for e in failed["errors"]))
+
+    def test_orphan_detection_singular_reference_and_root_md(self):
+        content = (
+            "---\nname: orphan-skill\n"
+            "description: Checks orphan detection across standard and non-standard locations.\n"
+            "---\n\n# Root\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(
+                tmp,
+                "orphan-skill",
+                content,
+                extra_files={
+                    "reference/unlinked.md": "# Unlinked\n",
+                    "EXTRA.md": "# Extra\n",
+                    "README.md": "# Readme\n",
+                    "CHANGELOG.md": "# Changelog\n",
+                    "CONTRIBUTING.md": "# Contributing\n",
+                },
+            )
+            result = vs.validate_skill(skill_dir)
+            orphan_warnings = [w for w in result["warnings"] if "Orphan reference file" in w]
+            self.assertEqual(len(orphan_warnings), 2)
+            self.assertTrue(any("reference/unlinked.md" in w for w in orphan_warnings))
+            self.assertTrue(any("EXTRA.md" in w for w in orphan_warnings))
+
+    def test_english_heuristics_auto_skip_on_cjk_description(self):
+        content = (
+            "---\nname: mixed-cjk\n"
+            "description: 依據 `I/O` 與 `API` 設定產出報表，並檢核欄位格式是否齊備。\n"
+            "---\n\n# 報表檢核\n\n依循設定檔處理輸出。\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.create_skill_dir(tmp, "mixed-cjk", content)
+            result = vs.validate_skill(skill_dir, strict=True)
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["warnings"], [])
+
     def test_missing_inputs_and_malformed_frontmatter(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing_dir = Path(tmp) / "does-not-exist"
@@ -288,7 +400,7 @@ class ValidateSkillTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             content = (
                 "---\nname: helper\n"
-                "description: Helps with files.\n"
+                "description: Helps with files when organizing workspaces.\n"
                 "---\n\n# Helper\n"
             )
             skill_dir = self.create_skill_dir(tmp, "helper", content)
