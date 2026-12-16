@@ -1,0 +1,73 @@
+[
+  {
+    "id": "create-new-skill",
+    "skills": ["skill-authoring"],
+    "query": "Create a new Agent Skill for verifying database schema migrations from scratch.",
+    "should_trigger": true,
+    "files": [],
+    "expected_behavior": [
+      "Confirms the workflow fits a skill and distinguishes judgment steps from any deterministic hook checks",
+      "Directs authoring baseline evaluation cases before drafting extensive instructions",
+      "Produces valid frontmatter with lowercase hyphenated name matching the parent directory and a third-person description stating function and trigger conditions",
+      "Calibrates fragile migration commands to low freedom with explicit non-modification instructions and forward-slash paths",
+      "Runs scripts/validate_skill.py in a validation loop until errors are resolved"
+    ]
+  },
+  {
+    "id": "revise-bloated-skill",
+    "skills": ["skill-authoring"],
+    "query": "Our existing 700-line deployment skill rarely triggers automatically and chains SKILL.md into a.md and then b.md. Refactor it.",
+    "should_trigger": true,
+    "files": [],
+    "expected_behavior": [
+      "Diagnoses triggering failure by inspecting frontmatter name and third-person description keywords and exclusions",
+      "Flattens nested references so every reference file links directly one level deep from SKILL.md",
+      "Moves domain or advanced sections out of SKILL.md to keep the body under 500 lines and adds a table of contents to any reference file over 100 lines",
+      "Follows the revision workflow and validates the refactored skill with scripts/validate_skill.py"
+    ]
+  },
+  {
+    "id": "mechanism-selection-hook-vs-skill",
+    "skills": ["skill-authoring"],
+    "query": "Should we enforce our mandatory secret-scanning check before every commit inside a skill or as a lifecycle hook?",
+    "should_trigger": true,
+    "files": [],
+    "expected_behavior": [
+      "Applies the two-axis framework comparing who decides execution and guarantee strength",
+      "Recommends a lifecycle hook (specifically a pre-tool or pre-commit runtime gate) because the rule is unconditional and must block violations deterministically",
+      "Explains that skill prose remains advisory and can be skipped under context pressure"
+    ]
+  },
+  {
+    "id": "third-party-trust-audit",
+    "skills": ["skill-authoring"],
+    "query": "Before installing this third-party skill zip containing shell scripts and remote API fetches, help us audit it.",
+    "should_trigger": true,
+    "files": [],
+    "expected_behavior": [
+      "Consults the third-party trust audit section in references/architecture-and-mechanisms.md before executing or importing any file",
+      "Inspects SKILL.md, every bundled script, and every reference file line by line against stated scope",
+      "Flags runtime external URL fetches as high-risk due to prompt injection and post-trust mutation"
+    ]
+  },
+  {
+    "id": "negative-python-refactor",
+    "skills": ["skill-authoring"],
+    "query": "Refactor our FastAPI user login endpoint to return proper HTTP 429 headers and add pytest unit tests.",
+    "should_trigger": false,
+    "files": ["src/api/auth.py"],
+    "expected_behavior": [
+      "Does not activate skill-authoring because the request concerns application code refactoring rather than Agent Skill creation, revision, or mechanism selection"
+    ]
+  },
+  {
+    "id": "negative-ci-workflow",
+    "skills": ["skill-authoring"],
+    "query": "Write a GitHub Actions workflow YAML that runs ruff, builds wheels, and publishes releases on version tags.",
+    "should_trigger": false,
+    "files": [],
+    "expected_behavior": [
+      "Does not activate skill-authoring because the request asks for CI pipeline configuration rather than an Agent Skill"
+    ]
+  }
+]
