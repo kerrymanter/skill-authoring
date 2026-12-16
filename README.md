@@ -59,3 +59,12 @@ Thresholds in [`validate_skill.py`](scripts/validate_skill.py):
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```
+
+## Sources
+
+This skill synthesizes and adapts guidance from the following upstream works for maintainer reference:
+
+- [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices.md)
+- Giuseppe Destefanis, [Authoring Agent Skills: A Software-Engineering Approach](https://doi.org/10.48550/arXiv.2607.25032)
+
+Vendor-specific extensions and product-specific rules from these sources are intentionally omitted from `SKILL.md` and `references/` so the skill remains portable under the open Agent Skills specification ([agentskills.io](https://agentskills.io)).
